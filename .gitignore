@@ -6,10 +6,11 @@ __pycache__/
 data/
 .aicode/
 .tmp/
-mobile/android/.gradle/
-mobile/android/build/
-mobile/android/app/build/
-mobile/android/local.properties
-mobile/android/app/src/main/assets/public/
+mobile-android/android/.gradle/
+mobile-android/android/build/
+mobile-android/android/app/build/
+mobile-android/android/local.properties
+mobile-android/android/app/src/main/assets/public/
 *.apk
 .pytest_cache/
+/server-rs-rust/target/

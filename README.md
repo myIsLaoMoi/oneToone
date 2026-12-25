@@ -21,7 +21,7 @@
   │══════════ DataChannel 直传文件字节（不经服务器）═════════════→│
   │                                                              │
   │  ✗ 直连失败或中途断开 → 重连续传 → 重试耗尽后转中继           │
-  │ PUT /api/transfers/{t}/chunk?idx=&offset=   (4MB 分块追加)   │
+  │ POST /api/transfers/{t}/chunk?key=&idx=&offset=   (4MB 分块追加)   │
   │                               │  GET /d/{t}/{idx}  (Range)   │←
 ```
 
@@ -35,16 +35,16 @@
 ## 目录结构
 
 ```
-server/            FastAPI 后端
-  app/config.py      全部可调参数（环境变量）
-  app/db.py          SQLite（WAL），表 transfer / file
-  app/codes.py       验证码、token、密钥生成
-  app/storage.py     分块落盘、配额统计、过期清理
-  app/ratelimit.py   验证码尝试限流
-  app/api/transfers.py  创建 / 加入 / 分块上传 / 进度 / 转中继 / 删除
-  app/api/download.py   Range 下载
-  app/api/ws.py         WebSocket 信令转发
-  tests/             pytest（18 项）
+server-rs/         Rust + Axum 后端
+  src/main.rs         路由、静态资源、定期清理
+  src/config.rs       环境变量
+  src/store.rs        SQLite、分块落盘、配额统计
+  src/schema.sql      兼容原后端的表结构
+  src/transfers.rs    传输接口、限流、进度与校验值
+  src/download.rs     流式下载、Range 和 HEAD
+  src/signaling.rs    WebSocket 信令和连接替换
+  src/tests.rs        HTTP 与 WebSocket 测试
+server/            原 FastAPI 后端和回归测试，保留供回退
 
 web/               Vue 3 + Vite 前端
   src/lib/p2p.js        DataChannel 帧协议、流控、续传
@@ -60,12 +60,12 @@ deploy/            systemd 单元
 
 ## 本地运行
 
+在仓库根目录打开两个终端。后端需要 Rust 稳定版、Cargo 和本机 C 编译器，构建时会编译随依赖提供的 SQLite。Windows 可使用 Visual Studio 的 C++ 桌面开发工具。
+
 ```bash
 # 后端
-cd server
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python -m uvicorn app.main:app --port 8791 --reload
+cd server-rs
+cargo run --locked
 
 # 前端（另开终端）
 cd web
@@ -78,23 +78,26 @@ npm run dev          # 5173，/api、/d、/ws 自动代理到 8791
 ## 测试
 
 ```bash
-cd server && .venv/bin/python -m pytest tests -q
+cd server-rs
+cargo test --locked
 ```
 
 覆盖：创建/加入、验证码复用与限流、密钥作用域、偏移连续性、续传截断旧字节、文件大小与数量上限、配额、Range 请求（206 与 Content-Range）、转中继、进度上报、删除权限、文件名路径穿越、WebSocket 信令转发。
 
 ## 配置
 
-全部通过环境变量，定义在 `server/app/config.py`：
+环境变量在 `server-rs/src/config.rs` 中读取。下表的默认目录以从仓库根目录或 `server-rs` 启动为准。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
+| `HOST` | `0.0.0.0` | 监听地址，仅本机使用时设为 `127.0.0.1` |
+| `PORT` | `8791` | 监听端口 |
 | `DATA_DIR` | `server/data` | 数据库与文件存放目录 |
-| `WEB_DIR` | `server/../web/dist` | 前端构建产物目录 |
+| `WEB_DIR` | `web/dist` | 前端构建产物目录 |
 | `MAX_FILE_SIZE` | 2GB | 单文件上限 |
 | `MAX_FILES` | 20 | 单次传输文件数上限 |
 | `QUOTA_BYTES` | 10GB | 服务器总存储配额 |
-| `CODE_TTL_MIN` | 30 | 验证码生成时的冲突检测窗口（验证码本身在保留期内均可加入） |
+| `CODE_TTL_MIN` | 30 | 用于返回兼容字段 `code_expires_at`，验证码在整个保留期内有效且唯一 |
 | `RETENTION_HOURS` | 24 | 文件保留时长，到期自动清理 |
 | `CLEANUP_INTERVAL_SEC` | 300 | 清理任务间隔 |
 | `JOIN_LIMIT_PER_MIN` | 10 | 每 IP 每分钟验证码尝试上限 |
@@ -102,24 +105,27 @@ cd server && .venv/bin/python -m pytest tests -q
 | `STUN_URLS` | Google / Cloudflare / QQ | 逗号分隔的 STUN 列表 |
 | `P2P_TIMEOUT_MS` | 8000 | 直连建立超时 |
 | `P2P_CHUNK_SIZE` | 16KB | 直连分片大小 |
-| `RELAY_CHUNK_SIZE` | 4MB | 中继分块大小 |
+| `RELAY_CHUNK_SIZE` | 4MB | 中继分块大小及单次上传请求体上限，按字节设置 |
 | `CORS_ORIGINS` | `http://localhost` 等 | 安卓壳跨域所需 |
 
 ## 部署
 
+从 Python 版切换时，先构建 Rust 服务。切换前停止旧进程，备份整个 `DATA_DIR`，确认服务单元中的目录和旧配置一致。Rust 直接读取 `transfer.db` 和 `files/<id>/<idx>.part`，启动时会清理过期传输。回退时先停止 Rust，再用原配置启动 Python。两个进程不能同时写同一数据目录。
+
 ```bash
 # 服务器上
 mkdir -p /root/fwq/transfer
-# 上传 server/、web/dist/、deploy/
-cd /root/fwq/transfer/server
-uv venv --python 3.13 .venv
-uv pip install --python .venv/bin/python -r requirements.txt
+# 上传 server-rs/（排除 target/）、web/dist/、deploy/
+cd /root/fwq/transfer/server-rs
+cargo build --release --locked
 
 cp /root/fwq/transfer/deploy/transfer.service /etc/systemd/system/
-systemctl daemon-reload && systemctl enable --now transfer
+systemctl daemon-reload
+systemctl enable transfer
+systemctl restart transfer
 ```
 
-服务默认监听 `0.0.0.0:8791`，内存上限 256MB（实测常驻 33–50MB）。
+示例 systemd 单元将内存上限设为 256 MB，数据目录设为 `/root/fwq/transfer/data`。服务使用单进程管理信令房间、限流和配额。反向代理部署时，只有来自本机回环地址的请求会读取 `X-Forwarded-For` 最右侧的 IP，请在代理上写入客户端地址。
 
 ## 安卓
 
