@@ -17,14 +17,13 @@ docker run --rm \
     set -euo pipefail
     if command -v apt-get >/dev/null 2>&1; then
       export DEBIAN_FRONTEND=noninteractive
-      if ! apt-get update -qq; then
-        # 旧版 Debian（如 11）的 security / -updates 源可能已下线，去掉后重试；
-        # 还不行就把主源切到 archive.debian.org 并忽略过期校验
-        sed -i "/security.debian.org/d; /-updates/d" /etc/apt/sources.list
-        if ! apt-get update -qq; then
-          sed -i "s|deb.debian.org|archive.debian.org|g" /etc/apt/sources.list
-          apt-get -o Acquire::Check-Valid-Until=false update -qq
-        fi
+      if grep -q '^ID=debian' /etc/os-release 2>/dev/null && [ "$(. /etc/os-release; echo "${VERSION_CODENAME:-}")" = "bullseye" ]; then
+        # Debian 11 已归档，在线 security 源里的包会 404，直接改用 archive.debian.org
+        rm -rf /var/lib/apt/lists/*
+        printf 'deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n' > /etc/apt/sources.list
+        apt-get -o Acquire::Check-Valid-Until=false update -qq
+      else
+        apt-get update -qq
       fi
       apt-get install -y -qq --no-install-recommends curl ca-certificates build-essential > /dev/null
     else
