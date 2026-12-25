@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>文件快传</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+  <aside>
+    <div class="brand" data-tauri-drag-region><img src="logo.png" alt="">文件快传</div>
+    <nav>
+      <button data-page="send" class="active"><i data-icon="send"></i>发送文件</button>
+      <button data-page="receive"><i data-icon="receive"></i>接收文件</button>
+      <button data-page="history"><i data-icon="history"></i>传输记录</button>
+    </nav>
+    <button id="settings"><i data-icon="settings"></i><span>服务器设置<small id="host">尚未配置</small></span></button>
+  </aside>
+  <div id="bar" data-tauri-drag-region>
+    <button id="min" aria-label="最小化" title="最小化"><i data-icon="min"></i></button>
+    <button id="max" aria-label="最大化" title="最大化"><i data-icon="max"></i></button>
+    <button id="close" aria-label="关闭" title="关闭"><i data-icon="close"></i></button>
+  </div>
+  <main>
+    <section id="send">
+      <header><h1>发送文件</h1><span class="hint"><i data-icon="shield"></i>SHA-256 完整性校验</span></header>
+      <div id="drop" class="grow">
+        <div id="empty">
+          <img src="folder.svg" alt="" id="art">
+          <h2>拖放文件到这里</h2>
+          <p>支持一次添加多个文件</p>
+          <button class="primary" id="pick"><i data-icon="plus"></i>选择文件</button>
+        </div>
+        <div id="selection" hidden>
+          <div class="row listbar"><strong>文件列表</strong><div class="spacer"></div>
+          <button id="clear" class="link subdued">清空</button><button class="link" id="add"><i data-icon="plus"></i>添加文件</button></div>
+          <div id="files" class="scroll"></div>
+        </div>
+      </div>
+      <h3>传输方式</h3>
+      <div class="options">
+        <button class="option" aria-pressed="true" id="direct"><i data-icon="bolt"></i><span>直连优先<small>连接失败时自动中转</small></span><b></b></button>
+        <button class="option" aria-pressed="false" id="relay"><i data-icon="cloud"></i><span>服务器中转<small>先上传，对方可稍后取件</small></span><b></b></button>
+      </div>
+      <footer><span id="count">尚未选择文件</span><button class="primary" id="begin">开始发送<i data-icon="right"></i></button></footer>
+    </section>
+    <section id="receive" hidden>
+      <header><h1>接收文件</h1><span class="hint"><i data-icon="shield"></i>校验通过后自动保存</span></header>
+      <div class="grow receivePanel">
+        <h2>输入六位取件码</h2>
+        <p>请与发送方使用同一台服务器</p>
+        <label id="digits"><input id="code" aria-label="六位取件码" inputmode="numeric" autocomplete="off" spellcheck="false"><b></b><b></b><b></b><b></b><b></b><b></b></label>
+        <p>也可以直接粘贴取件码或分享链接</p>
+      </div>
+      <h3>保存位置</h3>
+      <div id="folderNote" role="status" hidden></div>
+      <div class="row path"><i data-icon="folder"></i><input id="folder" aria-label="保存位置" spellcheck="false" autocomplete="off" placeholder="选择或粘贴文件夹路径"><button id="applyFolder" class="link" hidden>应用</button><button id="change" class="link">浏览…</button></div>
+      <footer><span>同名文件自动编号</span><button class="primary" id="fetch">接收文件<i data-icon="receive"></i></button></footer>
+    </section>
+    <section id="history" hidden>
+      <header><h1>传输记录</h1><button class="link subdued" id="erase">清空记录</button></header>
+      <div class="grow scroll" id="records"></div>
+      <footer>仅保留本次打开期间的最近 30 条记录</footer>
+    </section>
+    <section id="task" hidden>
+      <header><h1 id="jobtitle"></h1><span class="hint" id="transport"></span></header>
+      <div class="ticket" hidden>
+        <span>取件码</span><strong id="number"></strong>
+        <div class="row"><button class="link" id="copy"><i data-icon="copy"></i>复制取件码</button>
+        <button class="link" id="share"><i data-icon="link"></i>复制分享链接</button></div>
+      </div>
+      <div class="meter">
+        <div class="row"><h3 id="message" role="status"></h3><span id="percent"></span></div>
+        <div id="track"><div></div></div>
+        <div class="row"><span id="bytes"></span><span id="speed"></span></div>
+      </div>
+      <div class="grow scroll" id="manifest"></div>
+      <div class="row path" id="destination" hidden>
+        <i data-icon="folder"></i><span id="savedPath"></span>
+        <button id="copyPath" class="link">复制路径</button>
+      </div>
+      <footer>
+        <button id="stop" class="secondary">停止传输</button>
+        <button id="open" class="secondary" hidden><i data-icon="folder"></i>打开文件夹</button>
+        <div class="spacer"></div>
+        <button id="finish" class="primary" hidden>完成</button>
+      </footer>
+    </section>
+    <div id="warning" hidden>HTTP 中转文件和取件码未加密，请仅在可信网络使用。</div>
+  </main>
+  <dialog id="config">
+    <form id="serverForm">
+      <h2>服务器设置</h2>
+      <p>填写与手机或网页端相同的文件快传服务器地址。</p>
+      <label for="base">服务器地址</label>
+      <input type="url" id="base" placeholder="http://192.168.1.10:8791" spellcheck="false" autocomplete="off" required>
+      <small id="check" role="status">建议使用 HTTPS</small>
+      <div class="row"><button type="button" class="link" id="test">测试连接</button><div class="spacer"></div>
+      <button type="button" class="secondary" id="dismiss">取消</button><button type="submit" class="primary">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="confirm">
+    <h2 id="question">停止传输？</h2><p>当前任务将中断，已上传到服务器的文件会保留。</p>
+    <div class="row"><div class="spacer"></div><button id="keep" class="secondary">继续传输</button><button id="abort" class="danger">停止传输</button></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

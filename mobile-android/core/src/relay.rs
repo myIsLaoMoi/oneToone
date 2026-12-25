@@ -74,7 +74,7 @@ impl Session<'_> {
             .parse()?;
         ensure!(offset <= entry.size, "服务器偏移量异常");
         meter.update(base + offset);
-        let mut file = File::open(part(self.folder, entry.idx)).await?;
+        let mut file = File::open(self.files.path(entry.idx)).await?;
         file.seek(SeekFrom::Start(offset)).await?;
         let limit = self.info.relay_chunk_size.clamp(1, 4 * 1024 * 1024) as u64;
         while offset < entry.size {
@@ -100,7 +100,7 @@ impl Session<'_> {
     async fn download(&self, entry: &Entry, base: u64, meter: &mut Meter<'_>) -> Result<()> {
         let mut file = File::options()
             .append(true)
-            .open(part(self.folder, entry.idx))
+            .open(self.files.path(entry.idx))
             .await?;
         let mut offset = file.metadata().await?.len();
         ensure!(offset <= entry.size, "本地文件大小异常");

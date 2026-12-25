@@ -241,7 +241,7 @@ impl Session<'_> {
         let mut outstanding = 0;
         for entry in &self.info.files {
             let mut offset = offsets[entry.idx];
-            let mut file = File::open(part(self.folder, entry.idx)).await?;
+            let mut file = File::open(self.files.path(entry.idx)).await?;
             file.seek(SeekFrom::Start(offset)).await?;
             meter.update(base + offset);
             if offset < entry.size {
@@ -297,7 +297,7 @@ impl Session<'_> {
         for entry in &self.info.files {
             let file = File::options()
                 .append(true)
-                .open(part(self.folder, entry.idx))
+                .open(self.files.path(entry.idx))
                 .await?;
             let offset = file.metadata().await?.len();
             hello.push(json!({"idx":entry.idx,"received":offset}));
@@ -337,7 +337,7 @@ impl Session<'_> {
         let mut verify = self.owner.phase("直连校验中");
         let mut receipts = Vec::new();
         for entry in &self.info.files {
-            let hash = digest(self.folder, entry, &mut verify).await?;
+            let hash = digest(self.files, entry, &mut verify).await?;
             ensure!(entry.sha256.as_deref() == Some(&hash), "校验失败");
             if entry.size > 0 {
                 receipts.push(json!({"t":"file-ok","idx":entry.idx,"sha256":hash}).to_string());

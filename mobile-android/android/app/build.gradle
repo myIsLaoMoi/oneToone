@@ -13,8 +13,8 @@ android {
         // WebRTC uses getifaddrs/freeifaddrs from Android 7.0.
         minSdk 24
         targetSdk 35
-        versionCode 2
-        versionName '2.0'
+        versionCode 3
+        versionName '0.1.1'
     }
     buildFeatures { compose true }
     compileOptions {

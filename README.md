@@ -112,7 +112,17 @@ cargo test --locked
 
 ## 部署
 
-从 [Releases](https://github.com/myIsLaoMoi/oneToone/releases) 下载 `one-to-one-server-linux-x86_64.tar.gz`（含 Rust 服务端、网页前端 `web/dist` 和 systemd 单元；服务端为 musl 静态链接，不依赖系统 glibc，Debian / Ubuntu 各版本通用），解压到 `/root/fwq/transfer` 即可：
+从 [Releases](https://github.com/myIsLaoMoi/oneToone/releases) 下载对应平台的部署包（均含 Rust 服务端、网页前端 `web/dist` 和 systemd 单元），解压到 `/root/fwq/transfer` 即可：
+
+| 资产 | 适用 |
+| --- | --- |
+| `one-to-one-server-ubuntu-20.04-x86_64.tar.gz` | Ubuntu 20.04 及之后（glibc ≥ 2.31） |
+| `one-to-one-server-debian-11-x86_64.tar.gz` | Debian 11 及之后（glibc ≥ 2.31） |
+| `one-to-one-server-centos-7-x86_64.tar.gz` | CentOS 7 及之后（glibc ≥ 2.17） |
+| `one-to-one-server-linux-musl-x86_64.tar.gz` | 静态链接，不依赖 glibc，任意 x86_64 Linux 通用兜底 |
+| `one-to-one-server-windows-x86_64.zip` | Windows x86_64 |
+| `one-to-one-web-<版本>.zip` | 仅网页前端静态文件（自行用 Nginx 等托管） |
+| `one-to-one-android-<版本>.apk` | 安卓客户端（调试签名） |
 
 ```bash
 mkdir -p /root/fwq/transfer

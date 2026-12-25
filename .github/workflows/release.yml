@@ -50,8 +50,89 @@ jobs:
           name: apk
           path: mobile-android/android/app/build/outputs/apk/debug/app-debug.apk
 
-  server:
-    # 静态链接（musl），不依赖服务器 glibc 版本，Debian / Ubuntu / CentOS 各版本通用
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web-vue/package-lock.json
+
+      - name: Build web frontend
+        working-directory: web-vue
+        run: |
+          npm ci
+          npm run build
+
+      - name: Package standalone web bundle
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          rm -rf dist
+          mkdir -p dist
+          cp -r web-vue/dist dist/web
+          (cd dist && zip -qr "one-to-one-web-${VERSION}.zip" web)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: dist/one-to-one-web-*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web-vue/dist
+
+  # 各发行版内构建服务端：产物是动态链接对应发行版 glibc 的原生二进制
+  server-distro:
+    needs: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: ubuntu-20.04
+            image: ubuntu:20.04
+          - id: debian-11
+            image: debian:11
+          - id: centos-7
+            image: centos:7
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web-vue/dist
+
+      - name: Build in ${{ matrix.image }}
+        run: bash .github/scripts/build-in-distro.sh "${{ matrix.image }}" dist-out
+
+      - name: Package server bundle
+        run: |
+          set -euo pipefail
+          NAME="one-to-one-server-${{ matrix.id }}-x86_64"
+          rm -rf pkg
+          mkdir -p pkg/web pkg/deploy
+          cp dist-out/one-to-one-server pkg/one-to-one-server
+          cp -r web-vue/dist pkg/web/dist
+          cp deploy/transfer.service pkg/deploy/transfer.service
+          cp README.md pkg/README.md
+          tar -C pkg -czf "dist-out/$NAME.tar.gz" one-to-one-server web deploy README.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.id }}
+          path: dist-out/one-to-one-server-${{ matrix.id }}-x86_64.tar.gz
+
+  # 静态链接（musl），不依赖 glibc，任何 x86_64 Linux 都能跑，作为兜底
+  server-musl:
+    needs: web
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -70,17 +151,10 @@ jobs:
         with:
           workspaces: server-rs-rust -> target
 
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: web-vue/package-lock.json
-
-      - name: Build web frontend
-        working-directory: web-vue
-        run: |
-          npm ci
-          npm run build
+          name: web-dist
+          path: web-vue/dist
 
       - name: Build Rust server (release, static musl)
         working-directory: server-rs-rust
@@ -96,7 +170,7 @@ jobs:
       - name: Package server bundle
         run: |
           set -euo pipefail
-          NAME=one-to-one-server-linux-x86_64
+          NAME=one-to-one-server-linux-musl-x86_64
           rm -rf dist
           mkdir -p dist/web dist/deploy
           cp server-rs-rust/target/x86_64-unknown-linux-musl/release/one-to-one-server dist/one-to-one-server
@@ -104,30 +178,73 @@ jobs:
           cp deploy/transfer.service dist/deploy/transfer.service
           cp README.md dist/README.md
           tar -C dist -czf "dist/$NAME.tar.gz" one-to-one-server web deploy README.md
-          (cd dist && sha256sum "$NAME.tar.gz" > SHA256SUMS.txt)
 
       - uses: actions/upload-artifact@v4
         with:
-          name: server
-          path: |
-            dist/one-to-one-server-linux-x86_64.tar.gz
-            dist/SHA256SUMS.txt
+          name: server-musl
+          path: dist/one-to-one-server-linux-musl-x86_64.tar.gz
+
+  server-windows:
+    needs: web
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server-rs-rust -> target
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web-vue/dist
+
+      - name: Build Rust server (release)
+        working-directory: server-rs-rust
+        run: cargo build --release --locked
+
+      - name: Package server bundle
+        shell: pwsh
+        run: |
+          $name = "one-to-one-server-windows-x86_64"
+          Remove-Item -Recurse -Force pkg -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path pkg/web, pkg/deploy | Out-Null
+          Copy-Item server-rs-rust/target/release/one-to-one-server.exe pkg/one-to-one-server.exe
+          Copy-Item -Recurse web-vue/dist pkg/web/dist
+          Copy-Item deploy/transfer.service pkg/deploy/transfer.service
+          Copy-Item README.md pkg/README.md
+          Compress-Archive -Path pkg/one-to-one-server.exe, pkg/web, pkg/deploy, pkg/README.md -DestinationPath "pkg/$name.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-windows
+          path: pkg/one-to-one-server-windows-x86_64.zip
 
   release:
-    # 只在推 v* 标签时把两边的产物汇总发到一个 Release
+    # 只在推 v* 标签时把全部产物汇总发到一个 Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [android, server]
+    needs: [android, web, server-distro, server-musl, server-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
 
+      - name: Collect release assets
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p release
+          cp artifacts/apk/app-debug.apk "release/one-to-one-android-${VERSION}.apk"
+          find artifacts -type f \( -name "*.tar.gz" -o -name "*.zip" \) -exec cp {} release/ \;
+          ls -lh release
+          (cd release && sha256sum * > SHA256SUMS.txt)
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            artifacts/apk/app-debug.apk
-            artifacts/server/one-to-one-server-linux-x86_64.tar.gz
-            artifacts/server/SHA256SUMS.txt
+          files: release/*
           generate_release_notes: true

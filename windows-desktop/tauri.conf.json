@@ -1,0 +1,29 @@
+{
+  "productName": "文件快传",
+  "version": "0.1.0",
+  "identifier": "icu.pokeking.transfer.desktop",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "create": false, "label": "main", "title": "文件快传", "width": 960, "height": 660,
+      "minWidth": 740, "minHeight": 554, "center": true,
+      "decorations": false, "shadow": true, "resizable": true
+    }],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'",
+      "capabilities": [{
+        "identifier": "desktop",
+        "windows": ["main"],
+        "permissions": [
+          "core:event:default", "core:window:allow-start-dragging",
+          "core:window:allow-minimize","core:window:allow-internal-toggle-maximize", "core:window:allow-toggle-maximize",
+          "core:window:allow-is-maximized", "core:window:allow-close"
+        ]
+      }]
+    }
+  },
+  "bundle": { "icon": ["icons/icon.ico"] }
+}
+
+

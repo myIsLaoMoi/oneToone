@@ -67,19 +67,68 @@ impl Transfer {
         code: String,
         relay: bool,
     ) {
+        self.run_with(
+            &base,
+            Files::Staged(Path::new(&folder)),
+            sources,
+            code,
+            relay,
+        );
+    }
+}
+
+// Android stages numbered files. Desktop senders can stream selected originals
+// directly, even when the files are on different drives.
+#[derive(Clone, Copy)]
+enum Files<'a> {
+    Staged(&'a Path),
+    Originals(&'a [PathBuf]),
+}
+
+impl Files<'_> {
+    fn path(self, idx: usize) -> PathBuf {
+        match self {
+            Self::Staged(folder) => folder.join(format!("{idx}.part")),
+            Self::Originals(paths) => paths[idx].clone(),
+        }
+    }
+}
+
+impl Transfer {
+    pub fn send_paths(&self, base: &str, files: Vec<(Source, PathBuf)>, relay: bool) {
+        let (sources, paths): (Vec<_>, Vec<_>) = files.into_iter().unzip();
+        self.run_with(
+            base,
+            Files::Originals(&paths),
+            sources,
+            String::new(),
+            relay,
+        );
+    }
+
+    fn run_with(
+        &self,
+        base: &str,
+        files: Files<'_>,
+        sources: Vec<Source>,
+        code: String,
+        relay: bool,
+    ) {
         let mut stop = self.stop.subscribe();
         let result = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .context("无法启动传输线程")
-            .and_then(|rt| rt.block_on(async {
-                tokio::select! {
-                    biased;
-                    _ = stop.wait_for(|v| *v) => bail!("已停止传输"),
-                    result = self.execute(&base, Path::new(&folder), sources, code, relay) => result,
-                }
-            }));
+            .and_then(|rt| {
+                rt.block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = stop.wait_for(|v| *v) => bail!("已停止传输"),
+                        result = self.execute(base, files, sources, code, relay) => result,
+                    }
+                })
+            });
         let mut state = self.state.lock().unwrap();
         state.speed = 0;
         match result {
@@ -127,7 +176,7 @@ struct Session<'a> {
     info: Info,
     base: String,
     key: String,
-    folder: &'a Path,
+    files: Files<'a>,
     sending: bool,
 }
 
@@ -166,7 +215,7 @@ impl Transfer {
     async fn execute(
         &self,
         base: &str,
-        folder: &Path,
+        files: Files<'_>,
         sources: Vec<Source>,
         code: String,
         force: bool,
@@ -189,10 +238,14 @@ impl Transfer {
             .build()?;
         let api = format!("{base}/api/transfers");
         let sending = !sources.is_empty();
+        ensure!(
+            sending || matches!(files, Files::Staged(_)),
+            "请选择要发送的文件"
+        );
         let (info, key) = if sending {
             let mut entries = Vec::new();
             for (idx, src) in sources.into_iter().enumerate() {
-                let size = tokio::fs::metadata(part(folder, idx))
+                let size = tokio::fs::metadata(files.path(idx))
                     .await
                     .context("无法读取所选文件")?
                     .len();
@@ -209,7 +262,7 @@ impl Transfer {
             let mut meter = self.phase("正在计算 SHA-256");
             let mut hashes = Vec::new();
             for entry in &entries {
-                let hash = digest(folder, entry, &mut meter).await?;
+                let hash = digest(files, entry, &mut meter).await?;
                 hashes.push(json!({"idx":entry.idx,"sha256":hash}));
             }
             self.phase("正在创建传输");
@@ -256,7 +309,7 @@ impl Transfer {
             validate(&info, &key)?;
             self.describe(&info.files)?;
             for entry in &info.files {
-                File::create(part(folder, entry.idx))
+                File::create(files.path(entry.idx))
                     .await
                     .context("无法创建接收文件")?;
             }
@@ -269,7 +322,7 @@ impl Transfer {
             info,
             base,
             key,
-            folder,
+            files,
             sending,
         };
         let direct = !force && session.info.transport != "relay" && session.direct().await?;
@@ -290,7 +343,7 @@ impl Transfer {
         }
         let mut meter = self.phase("正在校验接收文件");
         for entry in &session.info.files {
-            let hash = digest(folder, entry, &mut meter).await?;
+            let hash = digest(files, entry, &mut meter).await?;
             ensure!(
                 entry.sha256.as_deref() == Some(&hash),
                 "文件「{}」校验失败，未保存",
@@ -333,12 +386,8 @@ fn validate(info: &Info, key: &str) -> Result<()> {
     Ok(())
 }
 
-fn part(folder: &Path, idx: usize) -> PathBuf {
-    folder.join(format!("{idx}.part"))
-}
-
-async fn digest(folder: &Path, entry: &Entry, meter: &mut Meter<'_>) -> Result<String> {
-    let mut file = File::open(part(folder, entry.idx)).await?;
+async fn digest(files: Files<'_>, entry: &Entry, meter: &mut Meter<'_>) -> Result<String> {
+    let mut file = File::open(files.path(entry.idx)).await?;
     let mut hash = Sha256::new();
     let mut buf = vec![0; 256 * 1024];
     let base = meter.owner.state.lock().unwrap().transferred as u64;
