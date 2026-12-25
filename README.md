@@ -3,7 +3,7 @@
 两台设备之间直接传文件。优先点对点直连（文件不经服务器），直连不可用时自动改用服务器中转，两条路径都支持断线续传，并用 SHA-256 校验完整性。
 
 - 网页版：浏览器打开即用，手机、电脑通用
-- 安卓应用：Capacitor 套壳，装好后填服务器地址即可
+- 安卓应用：Rust 传输核心 + Kotlin / Jetpack Compose 原生界面，支持前台服务和系统文件选择器
 - 无需注册：靠 6 位验证码或分享链接建立一次传输
 
 ## 它怎么工作
@@ -35,7 +35,7 @@
 ## 目录结构
 
 ```
-server-rs/         Rust + Axum 后端
+server-rs-rust/    Rust + Axum 后端
   src/main.rs         路由、静态资源、定期清理
   src/config.rs       环境变量
   src/store.rs        SQLite、分块落盘、配额统计
@@ -44,9 +44,9 @@ server-rs/         Rust + Axum 后端
   src/download.rs     流式下载、Range 和 HEAD
   src/signaling.rs    WebSocket 信令和连接替换
   src/tests.rs        HTTP 与 WebSocket 测试
-server/            原 FastAPI 后端和回归测试，保留供回退
+server-python/     原 FastAPI 后端和回归测试，保留供回退
 
-web/               Vue 3 + Vite 前端
+web-vue/           Vue 3 + Vite 前端
   src/lib/p2p.js        DataChannel 帧协议、流控、续传
   src/lib/relay.js      分块上传 / 下载
   src/lib/session.js    模式选择、降级、重连编排
@@ -54,7 +54,9 @@ web/               Vue 3 + Vite 前端
   src/lib/hashWorker.js 流式 SHA-256
   src/components/       发送 / 接收 / 设置界面
 
-mobile/            Capacitor 安卓壳
+mobile-android/    原生安卓客户端
+  core/               Rust 传输引擎、UniFFI 接口和测试
+  android/            Kotlin 界面、文件访问和前台服务
 deploy/            systemd 单元
 ```
 
@@ -64,11 +66,11 @@ deploy/            systemd 单元
 
 ```bash
 # 后端
-cd server-rs
+cd server-rs-rust
 cargo run --locked
 
 # 前端（另开终端）
-cd web
+cd web-vue
 npm install
 npm run dev          # 5173，/api、/d、/ws 自动代理到 8791
 ```
@@ -78,7 +80,7 @@ npm run dev          # 5173，/api、/d、/ws 自动代理到 8791
 ## 测试
 
 ```bash
-cd server-rs
+cd server-rs-rust
 cargo test --locked
 ```
 
@@ -106,7 +108,7 @@ cargo test --locked
 | `P2P_TIMEOUT_MS` | 8000 | 直连建立超时 |
 | `P2P_CHUNK_SIZE` | 16KB | 直连分片大小 |
 | `RELAY_CHUNK_SIZE` | 4MB | 中继分块大小及单次上传请求体上限，按字节设置 |
-| `CORS_ORIGINS` | `http://localhost` 等 | 安卓壳跨域所需 |
+| `CORS_ORIGINS` | `http://localhost` 等 | 网页跨域配置 |
 
 ## 部署
 
@@ -129,25 +131,31 @@ systemctl restart transfer
 
 ## 安卓
 
-```bash
-cd web && npm run build
-cd ../mobile && npx cap sync android
-cd android && JAVA_HOME=/usr/lib/jvm/java-17-openjdk \
-  ANDROID_HOME=/root/android/sdk \
-  /root/tools/gradle-8.11.1/bin/gradle assembleDebug
+原生客户端支持 Android 7.0 及以上。首次打开时填写手机可访问的服务器地址，例如 `http://192.168.1.10:8791`。手机上的 `localhost` 指向手机自身。建议使用 HTTPS。
+
+在仓库根目录执行以下 PowerShell 命令。构建使用 JDK 17、Android SDK 35、Build Tools 35.0.0、NDK 27.2.12479018 和 Rust 稳定版。请设置 `JAVA_HOME`、`ANDROID_HOME` 并确保 Cargo 在 PATH 中。Gradle 使用腾讯镜像和阿里云 Maven 镜像，自动编译 Rust 动态库并生成 Kotlin 接口，无需 Node.js 或 Capacitor。
+
+```powershell
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+Set-Location mobile-android/android
+.\gradlew.bat assembleDebug
 ```
 
-产物：`mobile/android/app/build/outputs/apk/debug/app-debug.apk`
+产物为 `mobile-android/android/app/build/outputs/apk/debug/app-debug.apk`。默认包含 ARM64、ARMv7 和 x86_64 的优化版 Rust 库。仅调试 ARM64 时可追加 `-PrustAbis=arm64-v8a -PrustProfile=debug`。调试签名只用于测试。
 
-首次打开需在「设置」里填写服务器地址（如 `http://192.168.1.10:8791`），默认连 `localhost` 对手机无效。
+发送方可选择直连优先或先上传到服务器。接收方输入同一服务器的六位取件码，校验通过后选择保存目录。系统文件选择器只授权所选文件或目录。单次仅运行一个传输任务，发送和接收均使用应用私有临时文件，导出时需要额外的存储空间。已校验且尚未导出的文件在重新打开应用时可以继续保存。网络中断可在当前任务内续传，进程被终止后正在传输的任务不会自动恢复。停止任务不会删除服务器上的中转文件。
 
-### 构建环境注意事项
+分享链接指向网页版。若使用 Rust 后端直接托管网页，先在 `web-vue` 构建网页，再把 `WEB_DIR` 指向 `web-vue/dist` 的绝对路径。网页端的下载由浏览器处理，安卓端自行下载并校验。
 
-若在本项目所用的 Alpine + PRoot 容器内构建：
+### 安卓传输核心测试
 
-- **必须指定 `JAVA_HOME` 为 JDK 17**。JDK 21 在 PRoot 下起不来（`Failed to mark memory page as executable`），而 Capacitor 7 要求 Java 21，因此这里固定用 Capacitor 6。
-- **不要用 `./gradlew`**，它会去官方源下载 Gradle 发行版；直接用本机 `/root/tools/gradle-8.11.1/bin/gradle`。
-- 可能遇到 `Failed to delete '/tmp/tempdir_*'`。根因是 apkzlib 的 `TemporaryFile` 用 `File.delete()` 且失败即抛异常，而 PRoot 下刚清空的目录会短暂仍报存在。需替换该类为带重试版本，并打进缓存中**所有版本**的 apkzlib jar。
+在仓库根目录运行。联调测试会启动独立的本机服务，使用临时数据库，不连接外部 STUN 服务器。
+
+```powershell
+cargo build --locked --manifest-path server-rs-rust/Cargo.toml
+$env:TRANSFER_SERVER = (Resolve-Path server-rs-rust/target/debug/one-to-one-server.exe).Path
+cargo test --locked --manifest-path mobile-android/core/Cargo.toml -- --include-ignored
+```
 
 ## 安全说明
 

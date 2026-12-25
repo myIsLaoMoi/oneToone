@@ -1,0 +1,64 @@
+// Rust builds and Kotlin bindings share the same Cargo.lock.
+def core = file('../../core')
+def platforms = ['arm64-v8a':'aarch64-linux-android', 'armeabi-v7a':'armv7-linux-androideabi', 'x86_64':'x86_64-linux-android']
+def abis = (findProperty('rustAbis') ?: platforms.keySet().join(',')).split(',').toList()
+if (!abis || !platforms.keySet().containsAll(abis)) throw new GradleException('Invalid rustAbis')
+def generated = layout.buildDirectory.dir('generated/transfer')
+def profile = providers.gradleProperty('rustProfile').getOrElse('release')
+if (!(profile in ['release','debug'])) throw new GradleException('Invalid rustProfile')
+android.defaultConfig.ndk.abiFilters.addAll(abis)
+android.sourceSets.main.java.srcDir(generated.map { it.dir('kotlin') })
+android.sourceSets.main.jniLibs.srcDir(generated.map { it.dir('jniLibs') })
+
+def nativeTask = tasks.register('buildTransferCore') {
+    inputs.files(fileTree(core) { exclude 'target/**' })
+    inputs.property('abis', abis)
+    inputs.property('profile', profile)
+    outputs.dir(generated)
+    doLast {
+        def windows = System.getProperty('os.name').startsWith('Windows')
+        def host = windows ? 'windows-x86_64' : (System.getProperty('os.name').startsWith('Mac') ? 'darwin-x86_64' : 'linux-x86_64')
+        def bin = new File(android.sdkDirectory, "ndk/$android.ndkVersion/toolchains/llvm/prebuilt/$host/bin")
+        def suffix = windows ? '.exe' : ''
+        def out = generated.get().asFile
+        project.delete(out)
+        abis.each { abi ->
+            def triple = platforms[abi]
+            def target = triple.replace('armv7-', 'armv7a-') + '23'
+            def key = triple.replace('-', '_')
+            def clang = new File(bin, "clang$suffix").absolutePath
+            project.exec {
+                workingDir core
+                environment "CC_$key", clang
+                environment "AR_$key", new File(bin, "llvm-ar$suffix").absolutePath
+                environment "CFLAGS_$key", "--target=$target"
+                environment "CARGO_TARGET_${key.toUpperCase(Locale.ROOT)}_LINKER", clang
+                environment "CARGO_TARGET_${key.toUpperCase(Locale.ROOT)}_RUSTFLAGS", "-C link-arg=--target=$target -C link-arg=-Wl,-z,max-page-size=16384"
+                commandLine 'cargo', 'build', '--locked', '--target', triple, '--lib'
+                if (profile == 'release') args '--release'
+            }
+            project.copy {
+                from new File(core, "target/$triple/$profile/libtransfer_core.so")
+                into new File(out, "jniLibs/$abi")
+            }
+        }
+        // The optimized Android library has its symbol table stripped. Read
+        // UniFFI metadata from the same crate's unstripped host build instead.
+        def hostLib = windows ? 'transfer_core.dll' : (host.startsWith('darwin') ? 'libtransfer_core.dylib' : 'libtransfer_core.so')
+        project.exec {
+            workingDir core
+            commandLine 'cargo', 'build', '--locked', '--features', 'bindings', '--lib', '--bin', 'bindgen'
+        }
+        project.exec {
+            workingDir core
+            commandLine new File(core, "target/debug/bindgen$suffix"),
+                'generate', '--library', new File(core, "target/debug/$hostLib"),
+                '--language', 'kotlin', '--out-dir', new File(out, 'kotlin'), '--no-format', '--metadata-no-deps'
+        }
+        if (fileTree(new File(out, 'kotlin')).matching { include '**/*.kt' }.isEmpty()) {
+            throw new GradleException('UniFFI did not generate Kotlin bindings')
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn(nativeTask) }
+

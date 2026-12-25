@@ -41,6 +41,8 @@ export class TransferSession {
     this.signalHandler = null
     this.attempt = 0
     this.progress = files.map(() => 0)
+    this.finishedFiles = new Set()
+    this.directComplete = false
   }
 
   get isSender() {
@@ -179,7 +181,7 @@ export class TransferSession {
   }
 
   async _maybeStartP2P() {
-    if (this.closed || this.transport !== 'pending') return
+    if (this.closed || this.directComplete || this.transport !== 'pending') return
     if (this._negotiating) return
     this._negotiating = true
     this.attempt += 1
@@ -246,8 +248,15 @@ export class TransferSession {
       channels.ctrl.onmessage = (event) => {
         this._onControlFromReceiver(event.data)
       }
+      // Receivers acknowledge file hashes on the ordered data channel.
+      channels.data.addEventListener('message', (event) => {
+        if (typeof event.data === 'string') this._onControlFromReceiver(event.data)
+      })
       this.sender.send().then(
         () => {
+          this.files.forEach((file, idx) => {
+            if (file.size === 0) this._finishFile(idx)
+          })
           if (!this.closed) this.h.onAllSent && this.h.onAllSent()
         },
         (error) => {
@@ -268,7 +277,10 @@ export class TransferSession {
         channel: channels.data,
         files: this.files,
         onProgress: (idx, got, total) => this._progress(idx, got, total),
-        onFileDone: (idx, blob, digest) => this.h.onFileReceived(idx, blob, digest),
+        onFileDone: (idx, blob, digest) => {
+          this._finishFile(idx)
+          this.h.onFileReceived(idx, blob, digest)
+        },
         onError: (message) => this.h.onError(message),
       })
       this.receiver = receiver
@@ -292,6 +304,14 @@ export class TransferSession {
     })
   }
 
+  _finishFile(idx) {
+    this.finishedFiles.add(idx)
+    if (this.finishedFiles.size === this.files.length) {
+      this.directComplete = true
+      this._clearDisconnectGrace()
+    }
+  }
+
   _onControlFromReceiver(raw) {
     let msg
     try {
@@ -299,7 +319,8 @@ export class TransferSession {
     } catch {
       return
     }
-    if (msg.t === 'file-ok') {
+    if (msg.t === 'file-ok' && Number.isInteger(msg.idx) && this.files[msg.idx]) {
+      this._finishFile(msg.idx)
       this.h.onFileVerified && this.h.onFileVerified(msg.idx, msg.sha256)
     } else if (msg.t === 'want') {
       this.h.onState({ transport: 'p2p', message: `正在补发第 ${msg.offset} 字节之后的数据` })
@@ -333,7 +354,7 @@ export class TransferSession {
     this._fallbackToRelay(error.message || '无法建立直连')
   }
   _onP2PDropped(reason) {
-    if (this.closed || this.transport === 'relay') return
+    if (this.closed || this.directComplete || this.transport === 'relay') return
     this._clearDisconnectGrace()
     this.transport = 'pending'
     // A drop after bytes moved is a resume, not a fresh attempt; only a drop
@@ -362,7 +383,7 @@ export class TransferSession {
   }
 
   async _fallbackToRelay(reason) {
-    if (this.closed || this.transport === 'relay') return
+    if (this.closed || this.directComplete || this.transport === 'relay') return
     this.transport = 'relay'
     this.h.onState({ transport: 'relay', message: `改用服务器中转（${reason}）` })
     this._signalFailure()

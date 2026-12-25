@@ -156,6 +156,9 @@ export class P2PReceiver {
       return
     }
     if (msg.t === 'all-done') {
+      this.files.forEach((file, idx) => {
+        if (file.size === 0) this._finalize(idx)
+      })
       const missing = this.files.filter((_, idx) => this.received[idx] < this.files[idx].size)
       if (missing.length) this.onError(`仍有 ${missing.length} 个文件未接收完整`)
     }
@@ -211,7 +214,9 @@ export class P2PReceiver {
       offset += slice.byteLength
     }
     const digest = hasher.digest('hex')
-    this.channel.send(JSON.stringify({ t: 'file-ok', idx, sha256: digest }))
+    if (this.channel.readyState === 'open') {
+      this.channel.send(JSON.stringify({ t: 'file-ok', idx, sha256: digest }))
+    }
     this.onFileDone(idx, blob, digest)
   }
 }

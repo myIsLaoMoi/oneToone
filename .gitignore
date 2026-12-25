@@ -14,3 +14,4 @@ mobile-android/android/app/src/main/assets/public/
 *.apk
 .pytest_cache/
 /server-rs-rust/target/
+/mobile-android/core/target/
