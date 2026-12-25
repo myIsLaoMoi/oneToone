@@ -112,7 +112,7 @@ cargo test --locked
 
 ## 部署
 
-从 [Releases](https://github.com/myIsLaoMoi/oneToone/releases) 下载 `one-to-one-server-linux-x86_64.tar.gz`（含 Rust 服务端、网页前端 `web/dist` 和 systemd 单元，由 GitHub Actions 在 Ubuntu 22.04 上构建），解压到 `/root/fwq/transfer` 即可：
+从 [Releases](https://github.com/myIsLaoMoi/oneToone/releases) 下载 `one-to-one-server-linux-x86_64.tar.gz`（含 Rust 服务端、网页前端 `web/dist` 和 systemd 单元；服务端为 musl 静态链接，不依赖系统 glibc，Debian / Ubuntu 各版本通用），解压到 `/root/fwq/transfer` 即可：
 
 ```bash
 mkdir -p /root/fwq/transfer

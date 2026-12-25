@@ -51,13 +51,20 @@ jobs:
           path: mobile-android/android/app/build/outputs/apk/debug/app-debug.apk
 
   server:
-    # ubuntu-22.04 的 glibc 较旧（2.35），编出的二进制兼容 22.04 及之后的发行版
-    runs-on: ubuntu-22.04
+    # 静态链接（musl），不依赖服务器 glibc 版本，Debian / Ubuntu / CentOS 各版本通用
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install musl tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -75,11 +82,16 @@ jobs:
           npm ci
           npm run build
 
-      - name: Build Rust server (release)
+      - name: Build Rust server (release, static musl)
         working-directory: server-rs-rust
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: |
-          cargo build --release --locked
-          strip target/release/one-to-one-server
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          strip target/x86_64-unknown-linux-musl/release/one-to-one-server
+          file target/x86_64-unknown-linux-musl/release/one-to-one-server
+          file target/x86_64-unknown-linux-musl/release/one-to-one-server | grep -q "statically linked"
 
       - name: Package server bundle
         run: |
@@ -87,7 +99,7 @@ jobs:
           NAME=one-to-one-server-linux-x86_64
           rm -rf dist
           mkdir -p dist/web dist/deploy
-          cp server-rs-rust/target/release/one-to-one-server dist/one-to-one-server
+          cp server-rs-rust/target/x86_64-unknown-linux-musl/release/one-to-one-server dist/one-to-one-server
           cp -r web-vue/dist dist/web/dist
           cp deploy/transfer.service dist/deploy/transfer.service
           cp README.md dist/README.md
