@@ -1,0 +1,121 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mobile-android/core -> target
+
+      - name: Build debug APK
+        working-directory: mobile-android/android
+        run: |
+          # 腾讯镜像对海外 runner 不稳定，构建时临时换回官方源（不改仓库文件）
+          sed -i 's#https://mirrors.cloud.tencent.com/gradle/#https://services.gradle.org/distributions/#' gradle/wrapper/gradle-wrapper.properties
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: mobile-android/android/app/build/outputs/apk/debug/app-debug.apk
+
+  server:
+    # ubuntu-22.04 的 glibc 较旧（2.35），编出的二进制兼容 22.04 及之后的发行版
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server-rs-rust -> target
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web-vue/package-lock.json
+
+      - name: Build web frontend
+        working-directory: web-vue
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Rust server (release)
+        working-directory: server-rs-rust
+        run: |
+          cargo build --release --locked
+          strip target/release/one-to-one-server
+
+      - name: Package server bundle
+        run: |
+          set -euo pipefail
+          NAME=one-to-one-server-linux-x86_64
+          rm -rf dist
+          mkdir -p dist/web dist/deploy
+          cp server-rs-rust/target/release/one-to-one-server dist/one-to-one-server
+          cp -r web-vue/dist dist/web/dist
+          cp deploy/transfer.service dist/deploy/transfer.service
+          cp README.md dist/README.md
+          tar -C dist -czf "dist/$NAME.tar.gz" one-to-one-server web deploy README.md
+          (cd dist && sha256sum "$NAME.tar.gz" > SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server
+          path: |
+            dist/one-to-one-server-linux-x86_64.tar.gz
+            dist/SHA256SUMS.txt
+
+  release:
+    # 只在推 v* 标签时把两边的产物汇总发到一个 Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, server]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/apk/app-debug.apk
+            artifacts/server/one-to-one-server-linux-x86_64.tar.gz
+            artifacts/server/SHA256SUMS.txt
+          generate_release_notes: true

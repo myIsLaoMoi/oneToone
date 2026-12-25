@@ -5,13 +5,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/root/fwq/transfer/server-rs
+WorkingDirectory=/root/fwq/transfer
 Environment=DATA_DIR=/root/fwq/transfer/data
 Environment=WEB_DIR=/root/fwq/transfer/web/dist
 Environment=MAX_FILE_SIZE=2147483648
 Environment=QUOTA_BYTES=10737418240
 Environment=RETENTION_HOURS=24
-ExecStart=/root/fwq/transfer/server-rs/target/release/one-to-one-server
+ExecStart=/root/fwq/transfer/one-to-one-server
 Restart=always
 RestartSec=3
 MemoryMax=256M

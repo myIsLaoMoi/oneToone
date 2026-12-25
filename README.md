@@ -112,13 +112,26 @@ cargo test --locked
 
 ## 部署
 
+从 [Releases](https://github.com/myIsLaoMoi/oneToone/releases) 下载 `one-to-one-server-linux-x86_64.tar.gz`（含 Rust 服务端、网页前端 `web/dist` 和 systemd 单元，由 GitHub Actions 在 Ubuntu 22.04 上构建），解压到 `/root/fwq/transfer` 即可：
+
+```bash
+mkdir -p /root/fwq/transfer
+tar -xzf one-to-one-server-linux-x86_64.tar.gz -C /root/fwq/transfer
+cp /root/fwq/transfer/deploy/transfer.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable transfer
+systemctl restart transfer
+```
+
+也可以按下面的方式在服务器上自行编译。
+
 从 Python 版切换时，先构建 Rust 服务。切换前停止旧进程，备份整个 `DATA_DIR`，确认服务单元中的目录和旧配置一致。Rust 直接读取 `transfer.db` 和 `files/<id>/<idx>.part`，启动时会清理过期传输。回退时先停止 Rust，再用原配置启动 Python。两个进程不能同时写同一数据目录。
 
 ```bash
 # 服务器上
 mkdir -p /root/fwq/transfer
-# 上传 server-rs/（排除 target/）、web/dist/、deploy/
-cd /root/fwq/transfer/server-rs
+# 上传 server-rs-rust/（排除 target/）、web/dist/、deploy/
+cd /root/fwq/transfer/server-rs-rust
 cargo build --release --locked
 
 cp /root/fwq/transfer/deploy/transfer.service /etc/systemd/system/
