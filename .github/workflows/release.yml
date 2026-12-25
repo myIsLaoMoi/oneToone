@@ -111,7 +111,16 @@ jobs:
           path: web-vue/dist
 
       - name: Build in ${{ matrix.image }}
-        run: bash .github/scripts/build-in-distro.sh "${{ matrix.image }}" dist-out
+        run: |
+          set +e
+          bash .github/scripts/build-in-distro.sh "${{ matrix.image }}" dist-out > "build-${{ matrix.id }}.log" 2>&1
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            tail -n 40 "build-${{ matrix.id }}.log"
+            # 写成 annotation，未登录也能通过 API 看到失败原因
+            tail -n 8 "build-${{ matrix.id }}.log" | sed 's/^/::error::/'
+            exit $rc
+          fi
 
       - name: Package server bundle
         run: |

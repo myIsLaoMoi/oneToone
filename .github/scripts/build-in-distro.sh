@@ -17,7 +17,15 @@ docker run --rm \
     set -euo pipefail
     if command -v apt-get >/dev/null 2>&1; then
       export DEBIAN_FRONTEND=noninteractive
-      apt-get update -qq
+      if ! apt-get update -qq; then
+        # 旧版 Debian（如 11）的 security / -updates 源可能已下线，去掉后重试；
+        # 还不行就把主源切到 archive.debian.org 并忽略过期校验
+        sed -i "/security.debian.org/d; /-updates/d" /etc/apt/sources.list
+        if ! apt-get update -qq; then
+          sed -i "s|deb.debian.org|archive.debian.org|g" /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false update -qq
+        fi
+      fi
       apt-get install -y -qq --no-install-recommends curl ca-certificates build-essential > /dev/null
     else
       # CentOS 7 已 EOL，官方 mirrorlist 失效，切到 vault.centos.org
