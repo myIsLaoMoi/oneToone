@@ -1,6 +1,6 @@
 {
   "productName": "文件快传",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "icu.pokeking.transfer.desktop",
   "build": { "frontendDist": "ui" },
   "app": {

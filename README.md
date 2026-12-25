@@ -120,7 +120,8 @@ cargo test --locked
 | `one-to-one-server-debian-11-x86_64.tar.gz` | Debian 11 及之后（glibc ≥ 2.31） |
 | `one-to-one-server-centos-7-x86_64.tar.gz` | CentOS 7 及之后（glibc ≥ 2.17） |
 | `one-to-one-server-linux-musl-x86_64.tar.gz` | 静态链接，不依赖 glibc，任意 x86_64 Linux 通用兜底 |
-| `one-to-one-server-windows-x86_64.zip` | Windows x86_64 |
+| `one-to-one-server-windows-x86_64.zip` | Windows 服务端 |
+| `one-to-one-windows-x86_64-<版本>.zip` | Windows 桌面客户端（Tauri，单 exe，需 WebView2） |
 | `one-to-one-web-<版本>.zip` | 仅网页前端静态文件（自行用 Nginx 等托管） |
 | `one-to-one-android-<版本>.apk` | 安卓客户端（调试签名） |
 
