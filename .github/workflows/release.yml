@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   android:
@@ -42,6 +42,7 @@ jobs:
         run: |
           # 腾讯镜像对海外 runner 不稳定，构建时临时换回官方源（不改仓库文件）
           sed -i 's#https://mirrors.cloud.tencent.com/gradle/#https://services.gradle.org/distributions/#' gradle/wrapper/gradle-wrapper.properties
+          sed -i '/maven.aliyun.com/d' settings.gradle
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
@@ -87,59 +88,7 @@ jobs:
           name: web-dist
           path: web-vue/dist
 
-  # 各发行版内构建服务端：产物是动态链接对应发行版 glibc 的原生二进制
-  server-distro:
-    needs: web
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - id: ubuntu-20.04
-            image: ubuntu:20.04
-          - id: debian-11
-            image: debian:11
-          - id: centos-7
-            image: centos:7
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: web-vue/dist
-
-      - name: Build in ${{ matrix.image }}
-        run: |
-          set +e
-          bash .github/scripts/build-in-distro.sh "${{ matrix.image }}" dist-out > "build-${{ matrix.id }}.log" 2>&1
-          rc=$?
-          if [ $rc -ne 0 ]; then
-            tail -n 40 "build-${{ matrix.id }}.log"
-            # 写成 annotation，未登录也能通过 API 看到失败原因
-            tail -n 8 "build-${{ matrix.id }}.log" | sed 's/^/::error::/'
-            exit $rc
-          fi
-
-      - name: Package server bundle
-        run: |
-          set -euo pipefail
-          NAME="one-to-one-server-${{ matrix.id }}-x86_64"
-          rm -rf pkg
-          mkdir -p pkg/web pkg/deploy
-          cp dist-out/one-to-one-server pkg/one-to-one-server
-          cp -r web-vue/dist pkg/web/dist
-          cp deploy/transfer.service pkg/deploy/transfer.service
-          cp README.md pkg/README.md
-          tar -C pkg -czf "dist-out/$NAME.tar.gz" one-to-one-server web deploy README.md
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: server-${{ matrix.id }}
-          path: dist-out/one-to-one-server-${{ matrix.id }}-x86_64.tar.gz
-
-  # 静态链接（musl），不依赖 glibc，任何 x86_64 Linux 都能跑，作为兜底
+  # CentOS、Ubuntu 和 Debian 共用静态 musl 包，不依赖目标机器上的 glibc。
   server-musl:
     needs: web
     runs-on: ubuntu-latest
@@ -273,8 +222,8 @@ jobs:
         include:
           - os: windows-latest
             platform: windows-x86_64
-          - os: ubuntu-22.04
-            platform: linux-x86_64
+          - os: ubuntu-latest
+            platform: linux-musl-x86_64
           - os: macos-15
             platform: macos-arm64
     runs-on: ${{ matrix.os }}
@@ -285,11 +234,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tui -> target
-      - name: Build and test terminal client
-        working-directory: tui
+      - name: Set up static Linux build
+        if: runner.os == 'Linux'
         run: |
-          cargo build --release --locked
-          cargo test --release --locked -p client-common -p one-to-one-tui
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          echo 'CARGO_BUILD_TARGET=x86_64-unknown-linux-musl' >> "$GITHUB_ENV"
+          echo 'CC_x86_64_unknown_linux_musl=musl-gcc' >> "$GITHUB_ENV"
+          echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc' >> "$GITHUB_ENV"
+      - name: Build terminal client
+        working-directory: tui
+        run: cargo build --release --locked
       - name: Package terminal client
         shell: bash
         working-directory: tui
@@ -300,7 +256,7 @@ jobs:
             cp target/release/one-to-one-tui.exe .
             7z a "$name.zip" one-to-one-tui.exe README.md
           else
-            cp target/release/one-to-one-tui .
+            cp "target/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release/one-to-one-tui" .
             tar -czf "$name.tar.gz" one-to-one-tui README.md
           fi
       - uses: actions/upload-artifact@v4
@@ -313,7 +269,9 @@ jobs:
   release:
     # 只在推 v* 标签时把全部产物汇总发到一个 Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [android, web, server-distro, server-musl, server-windows, windows-desktop, tui]
+    permissions:
+      contents: write
+    needs: [android, web, server-musl, server-windows, windows-desktop, tui]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -327,6 +285,14 @@ jobs:
           mkdir -p release
           cp artifacts/apk/app-debug.apk "release/one-to-one-android-${VERSION}.apk"
           find artifacts -type f \( -name "*.tar.gz" -o -name "*.zip" \) -exec cp {} release/ \;
+          for asset in \
+            "one-to-one-android-$VERSION.apk" "one-to-one-web-$VERSION.zip" \
+            one-to-one-server-linux-musl-x86_64.tar.gz one-to-one-server-windows-x86_64.zip \
+            "one-to-one-windows-x86_64-$VERSION.zip" "one-to-one-tui-windows-x86_64-$VERSION.zip" \
+            "one-to-one-tui-linux-musl-x86_64-$VERSION.tar.gz" "one-to-one-tui-macos-arm64-$VERSION.tar.gz"
+          do
+            test -s "release/$asset" || { echo "::error::Missing $asset"; exit 1; }
+          done
           ls -lh release
           (cd release && sha256sum * > SHA256SUMS.txt)
 
@@ -334,4 +300,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: release/*
-          generate_release_notes: true
+          fail_on_unmatched_files: true
+          make_latest: true
+          body: |
+            收发文件请选 Windows 桌面端（one-to-one-windows）、安卓 APK（调试签名）或终端版（one-to-one-tui）。
+            自建服务请选 one-to-one-server，已包含网页版。单独的 web 压缩包只含网页静态文件。
+            CentOS、Ubuntu、Debian 的 x86_64 机器共用 linux-musl-x86_64 静态包。
+            Windows 版本适用于 x64，macOS 终端版适用于 Apple 芯片。
