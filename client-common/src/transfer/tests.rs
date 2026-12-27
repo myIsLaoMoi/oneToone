@@ -26,11 +26,13 @@ fn incoming_names_are_one_safe_component() {
     }
     assert_eq!(safe_name("合影 1.jpg"), "合影 1.jpg");
     assert!(safe_name(&"🦀".repeat(255)).encode_utf16().count() < 240);
+    #[cfg(not(windows))]
+    assert!(safe_name(&"文".repeat(150)).len() <= 230);
 }
 
 #[test]
 fn never_overwrites() {
-    let dir = tempfile::tempdir_in(std::env::current_dir().unwrap().join("target")).unwrap();
+    let dir = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let part = dir.path().join("0.part");
     fs::write(&part, b"new").unwrap();
     fs::write(dir.path().join("notes.txt"), b"old").unwrap();
@@ -42,6 +44,31 @@ fn never_overwrites() {
     assert_eq!(fs::read(dir.path().join("notes (1).txt")).unwrap(), b"new");
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "interactive Windows folder picker, set PICKER_TEST_DIR to a test directory"]
+fn windows_picker_export() {
+    let Some(expected) = std::env::var_os("PICKER_TEST_DIR") else { return };
+    let _apartment = folders::Apartment::init().unwrap();
+    let (folder, grant) = folders::pick_console().unwrap().expect("cancelled");
+    eprintln!("picked");
+    assert_eq!(folder, PathBuf::from(expected));
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let dest = try_prepare_folder(&folder, &root.path().join("data"), Some(&grant)).unwrap();
+    eprintln!("prepared");
+    let part = dest.stage.path().join("0.part");
+    let payload = vec![42u8; 1024 * 1024 + 1];
+    fs::write(&part, &payload).unwrap();
+    let name = format!("快传测试-{}.tmp", std::process::id());
+    let actual = dest.save(&part, &name).unwrap();
+    eprintln!("saved {actual}");
+    let path = folder.join(&actual);
+    let bytes = fs::read(&path);
+    let file = grant.resolve().unwrap().GetFileAsync(&actual.as_str().into()).unwrap().join().unwrap();
+    file.DeleteAsync(windows::Storage::StorageDeleteOption::PermanentDelete).unwrap().join().unwrap();
+    assert_eq!(bytes.unwrap(), payload);
+}
+
 struct Server(Child);
 impl Drop for Server {
     fn drop(&mut self) {
@@ -51,7 +78,7 @@ impl Drop for Server {
 }
 
 fn roundtrip(relay: bool) {
-    let root = tempfile::tempdir_in(std::env::current_dir().unwrap().join("target")).unwrap();
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let addr = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -130,7 +157,7 @@ fn relay() {
 
 #[test]
 fn cancellation_cleans_parts() {
-    let dir = tempfile::tempdir_in(std::env::current_dir().unwrap().join("target")).unwrap();
+    let dir = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let job = Job::new();
     job.cancel();
     job.run(

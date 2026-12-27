@@ -1,4 +1,9 @@
-use crate::folders::{self, Grant};
+#[cfg(windows)]
+use crate::folders;
+#[cfg(windows)]
+pub use crate::folders::Grant;
+#[cfg(not(windows))]
+pub type Grant = ();
 use serde::Serialize;
 use std::{
     io::ErrorKind,
@@ -55,6 +60,25 @@ fn local_stage(dir: &Path) -> std::io::Result<TempDir> {
     Ok(stage)
 }
 
+fn private_stage(data: &Path) -> std::io::Result<TempDir> {
+    std::fs::create_dir_all(data)?;
+    local_stage(data)
+}
+
+#[derive(Debug)]
+pub enum FolderError {
+    NeedsPicker(String),
+    Other(String),
+}
+
+impl FolderError {
+    pub fn message(self) -> String {
+        match self {
+            Self::NeedsPicker(s) | Self::Other(s) => s,
+        }
+    }
+}
+
 // Prefer same-volume staging for large transfers. If Windows only permits
 // creating files, or requires a picked folder, stage in our private directory.
 pub fn prepare_folder(
@@ -62,34 +86,50 @@ pub fn prepare_folder(
     data: &Path,
     grant: Option<&Grant>,
 ) -> Result<Destination, String> {
-    if !folder.is_absolute() || !folder.is_dir() && grant.is_none() {
-        return Err(format!("目录「{}」不可用，请重新选择。", folder.display()));
+    try_prepare_folder(folder, data, grant).map_err(FolderError::message)
+}
+
+pub fn try_prepare_folder(
+    folder: &Path,
+    data: &Path,
+    grant: Option<&Grant>,
+) -> Result<Destination, FolderError> {
+    use FolderError::Other;
+    if !folder.is_absolute() || folder.metadata().is_ok_and(|m| !m.is_dir()) {
+        return Err(Other(format!(
+            "目录「{}」不可用，请重新选择。",
+            folder.display()
+        )));
     }
     let direct = tempfile::NamedTempFile::new_in(folder).and_then(|probe| probe.close());
     let (stage, access) = match direct {
-        Ok(()) => (local_stage(folder).or_else(|_| local_stage(data)), None),
+        Ok(()) => (local_stage(folder).or_else(|_| private_stage(data)), None),
+        #[cfg(not(windows))]
+        Err(error) => return Err(Other(format!("无法写入「{}」：{error}", folder.display()))),
+        #[cfg(windows)]
         Err(error) => {
             if error.kind() != ErrorKind::PermissionDenied {
-                return Err(format!("无法写入「{}」：{error}", folder.display()));
+                return Err(Other(format!("无法写入「{}」：{error}", folder.display())));
             }
             let access = folders::check(folder, grant).map_err(|_| {
-                format!(
-                    "Windows 未授予「{}」写入权限，请通过“浏览”选择可写文件夹。",
+                FolderError::NeedsPicker(format!(
+                    "请在 Windows 文件夹选择器中重新选择「{}」并确认写入权限。",
                     folder.display()
-                )
+                ))
             })?;
-            (local_stage(data), Some(access))
+            (private_stage(data), Some(access))
         }
     };
     Ok(Destination {
         folder: folder.to_owned(),
         grant: access,
-        stage: stage.map_err(|e| format!("无法创建接收缓存（{e}）"))?,
+        stage: stage.map_err(|e| Other(format!("无法创建接收缓存（{e}）")))?,
     })
 }
 
 impl Destination {
     fn save(&self, part: &Path, name: &str) -> Result<String, String> {
+        #[cfg(windows)]
         if let Some(grant) = &self.grant {
             return folders::export(part, grant, &safe_name(name)).map_err(|e| e.to_string());
         }
@@ -125,6 +165,12 @@ pub struct Progress {
     pub relayed: bool,
     pub done: bool,
     pub failed: bool,
+}
+
+impl Default for Job {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Job {
@@ -249,8 +295,8 @@ impl Job {
     }
 }
 
-// Only accept a single Windows filename from the remote peer. Keep the
-// extension, reserve room for a disambiguating suffix and avoid device names.
+// Accept one portable filename. Leave room for a suffix under both UTF-16
+// (Windows) and byte-based (Unix) limits, and avoid Windows device names.
 fn safe_name(name: &str) -> String {
     let clean: String = name
         .chars()
@@ -287,12 +333,17 @@ fn safe_name(name: &str) -> String {
     } else {
         String::new()
     };
-    if clean.encode_utf16().count() > 220 {
+    if clean.encode_utf16().count() > 220 || (!cfg!(windows) && clean.len() > 230) {
         let ext = clean
             .rsplit_once('.')
             .map(|(_, ext)| ext)
             .filter(|s| s.len() <= 16);
-        result.extend(clean.chars().take(98));
+        for c in clean.chars().take(98) {
+            if !cfg!(windows) && result.len() + c.len_utf8() > 210 {
+                break;
+            }
+            result.push(c);
+        }
         if let Some(ext) = ext {
             result.push('.');
             result.push_str(ext);

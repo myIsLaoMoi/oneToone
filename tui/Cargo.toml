@@ -1,0 +1,25 @@
+[package]
+name = "one-to-one-tui"
+version = "0.1.1"
+edition = "2024"
+description = "文件快传终端客户端"
+
+[dependencies]
+client-common = { path = "../client-common" }
+ratatui = "0.29"
+crossterm = "0.28"
+arboard = { version = "3", default-features = false }
+dirs = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "time"] }
+unicode-width = "0.2"
+clap = { version = "4", features = ["derive"] }
+time = { version = "0.3", features = ["local-offset"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "symbols"

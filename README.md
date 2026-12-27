@@ -3,6 +3,8 @@
 两台设备之间直接传文件。优先点对点直连（文件不经服务器），直连不可用时自动改用服务器中转，两条路径都支持断线续传，并用 SHA-256 校验完整性。
 
 - 网页版：浏览器打开即用，手机、电脑通用
+- [终端版](tui/README.md)：Rust 全键盘界面，支持多选文件、取件码与分享链接、直连及中转
+- [Windows 桌面端](windows-desktop/README.md)：支持拖放文件、选择接收目录和查看传输记录
 - 安卓应用：Rust 传输核心 + Kotlin / Jetpack Compose 原生界面，支持前台服务和系统文件选择器
 - 无需注册：靠 6 位验证码或分享链接建立一次传输
 
@@ -54,6 +56,9 @@ web-vue/           Vue 3 + Vite 前端
   src/lib/hashWorker.js 流式 SHA-256
   src/components/       发送 / 接收 / 设置界面
 
+tui/               Rust 终端客户端，使用 Ratatui 和 Crossterm
+windows-desktop/   Windows 桌面客户端
+client-common/     桌面和终端共用的任务、文件保存和连接测试
 mobile-android/    原生安卓客户端
   core/               Rust 传输引擎、UniFFI 接口和测试
   android/            Kotlin 界面、文件访问和前台服务
@@ -76,6 +81,12 @@ npm run dev          # 5173，/api、/d、/ws 自动代理到 8791
 ```
 
 生产环境用 `npm run build` 生成 `web/dist`，由后端直接托管（见下方 `WEB_DIR`）。
+
+## 终端客户端
+
+在仓库根目录运行 `cargo run --release --locked --manifest-path tui/Cargo.toml`。首次默认使用本机服务 `http://127.0.0.1:8791`。按 S 设置服务器，T 测试连接。首页按 Enter 选文件，直接输入六位码接收，按 V 粘贴路径或分享链接，按 ? 查看快捷键。
+
+也可在启动时传入文件或取件码，例如 `one-to-one-tui --relay "报告.pdf"` 或 `one-to-one-tui 012345`。确认后按 Enter 开始。详见[终端版使用和测试说明](tui/README.md)。
 
 ## 测试
 
@@ -122,6 +133,9 @@ cargo test --locked
 | `one-to-one-server-linux-musl-x86_64.tar.gz` | 静态链接，不依赖 glibc，任意 x86_64 Linux 通用兜底 |
 | `one-to-one-server-windows-x86_64.zip` | Windows 服务端 |
 | `one-to-one-windows-x86_64-<版本>.zip` | Windows 桌面客户端（Tauri，单 exe，需 WebView2） |
+| `one-to-one-tui-windows-x86_64-<版本>.zip` | Windows 终端客户端 |
+| `one-to-one-tui-linux-x86_64-<版本>.tar.gz` | Linux 终端客户端 |
+| `one-to-one-tui-macos-arm64-<版本>.tar.gz` | Apple 芯片 Mac 终端客户端 |
 | `one-to-one-web-<版本>.zip` | 仅网页前端静态文件（自行用 Nginx 等托管） |
 | `one-to-one-android-<版本>.apk` | 安卓客户端（调试签名） |
 

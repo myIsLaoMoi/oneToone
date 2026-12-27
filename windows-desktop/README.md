@@ -27,5 +27,7 @@ cargo build --release --locked
 ```powershell
 cargo build --locked --manifest-path ..\server-rs-rust\Cargo.toml
 $env:TRANSFER_SERVER = (Resolve-Path ..\server-rs-rust\target\debug\one-to-one-server.exe).Path
-cargo test --release --locked -- --include-ignored
+cargo test --release --locked -p one-to-one -p client-common -- --include-ignored --skip windows_storage_export
 ```
+
+文件传输和保存测试位于共享库 `../client-common`。单独运行 `windows_storage_export` 需要测试目录已获 Windows Storage API 访问授权。

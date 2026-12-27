@@ -1,7 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod folders;
-mod transfer;
+use client_common::{folders, normalize, transfer};
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -9,12 +8,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, State, WebviewEvent, WebviewWindow, WindowEvent,
 };
-use transfer::{Item, Job, Progress, Request, inspect, prepare_folder};
+use transfer::{
+    FolderError, Item, Job, Progress, Request, inspect, prepare_folder, try_prepare_folder,
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Settings {
@@ -27,11 +27,14 @@ struct Settings {
 }
 
 fn resolve_folder(mut settings: Settings, system: Option<&Path>, data: &Path) -> Settings {
-    // Older versions saved the system folder when the user set only a server.
-    // Leave explicitly chosen non-default locations alone.
+    // A valid Downloads directory may only need a fresh Windows selection.
+    // Never replace it with a private path just because the grant expired.
     let fallback = data.join("Downloads");
     if system == Some(settings.folder.as_path())
-        && prepare_folder(&settings.folder, data, None).is_err()
+        && matches!(
+            try_prepare_folder(&settings.folder, data, None),
+            Err(FolderError::Other(_))
+        )
         && fs::create_dir_all(&fallback).is_ok()
         && prepare_folder(&fallback, data, None).is_ok()
     {
@@ -77,23 +80,6 @@ impl Desktop {
     }
 }
 
-fn normalize(value: &str) -> Result<String, String> {
-    let value = value.trim();
-    let error = "请输入完整地址，例如 https://example.com";
-    let url = reqwest::Url::parse(value).map_err(|_| error)?;
-    if !matches!(url.scheme(), "https" | "http")
-        || !value.contains("://")
-        || !url.has_host()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(error.into());
-    }
-    Ok(url.as_str().trim_end_matches('/').to_string())
-}
-
 #[tauri::command]
 fn settings(state: State<Desktop>) -> Settings {
     state.settings.lock().unwrap().clone()
@@ -107,31 +93,7 @@ fn set_server(state: State<Desktop>, value: String) -> Result<Settings, String> 
 
 #[tauri::command]
 async fn test_server(value: String) -> Result<(), String> {
-    let base = normalize(&value)?;
-    let error = "连接失败，请检查服务器地址和网络";
-    let mut response = reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| error)?
-        .get(format!("{base}/api/config"))
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|_| error)?;
-    let mut data = Vec::new();
-    while let Some(buf) = response.chunk().await.map_err(|_| error)? {
-        if data.len() + buf.len() > 65536 {
-            return Err("服务器响应异常".into());
-        }
-        data.extend_from_slice(&buf);
-    }
-    let error = "未识别到文件快传服务，请检查地址";
-    let config: serde_json::Value = serde_json::from_slice(&data).map_err(|_| error)?;
-    if !config["max_files"].is_number() || !config["max_file_size"].is_number() {
-        return Err(error.into());
-    }
-    Ok(())
+    client_common::test_server(value).await
 }
 
 #[tauri::command]
@@ -162,20 +124,30 @@ async fn choose_folder(
     typed: Option<PathBuf>,
 ) -> Result<Option<Settings>, String> {
     let current = settings(state.clone());
-    let choice = if let Some(path) = typed {
-        if !path.is_absolute() || !path.is_dir() {
-            return Err(format!(
-                "请选择已有文件夹，当前路径为「{}」",
-                path.display()
-            ));
+    let data = state.config.parent().unwrap().to_owned();
+    if let Some(path) = typed {
+        let grant = current.grant.filter(|_| path == current.folder);
+        let stage_dir = data.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let dest = try_prepare_folder(&path, &stage_dir, grant.as_ref())?;
+            Ok((path, grant.or(dest.grant)))
+        })
+        .await
+        .map_err(|_| "无法检查保存目录")?;
+        match result {
+            Ok(next) => {
+                return state
+                    .update(|s| {
+                        (s.folder, s.grant) = next;
+                        s.fallback = false;
+                    })
+                    .map(Some);
+            }
+            Err(FolderError::Other(message)) => return Err(message),
+            Err(FolderError::NeedsPicker(_)) => {}
         }
-        let grant = if path == current.folder {
-            current.grant
-        } else {
-            None
-        };
-        (path, grant)
-    } else {
+    }
+    let (path, grant) = {
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
         match tauri::async_runtime::spawn_blocking(move || folders::pick(hwnd))
             .await
@@ -197,10 +169,15 @@ async fn choose_folder(
             }
         }
     };
-    let data = state.config.parent().unwrap().to_owned();
-    let (path, grant) = choice;
     let next = tauri::async_runtime::spawn_blocking(move || {
-        let dest = prepare_folder(&path, &data, grant.as_ref())?;
+        let dest =
+            try_prepare_folder(&path, &data, grant.as_ref()).map_err(|error| match error {
+                FolderError::NeedsPicker(_) if grant.is_some() => format!(
+                    "Windows 仍不允许写入「{}」，请检查目录权限或选择其他位置",
+                    path.display()
+                ),
+                other => other.message(),
+            })?;
         let grant = grant.or(dest.grant);
         if let Some(access) = &grant {
             let _ = folders::remember(access);
@@ -231,7 +208,7 @@ async fn start(
     paths: Vec<PathBuf>,
     code: Option<String>,
     relay: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let Settings {
         base,
         folder,
@@ -244,11 +221,16 @@ async fn start(
             return Err("请输入六位数字取件码".into());
         }
         let data = state.config.parent().unwrap().to_owned();
-        let stage = tauri::async_runtime::spawn_blocking(move || {
-            prepare_folder(&folder, &data, grant.as_ref())
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            try_prepare_folder(&folder, &data, grant.as_ref())
         })
         .await
-        .map_err(|_| "无法检查保存目录")??;
+        .map_err(|_| "无法检查保存目录")?;
+        let stage = match result {
+            Ok(stage) => stage,
+            Err(FolderError::NeedsPicker(_)) => return Ok(false),
+            Err(FolderError::Other(message)) => return Err(message),
+        };
         Request::Receive { code, stage }
     } else {
         if paths.is_empty() {
@@ -268,7 +250,7 @@ async fn start(
     let job = Arc::new(Job::new());
     *current = Some(job.clone());
     tauri::async_runtime::spawn_blocking(move || job.run(base, request));
-    Ok(())
+    Ok(true)
 }
 
 #[tauri::command]

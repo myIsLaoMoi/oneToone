@@ -266,10 +266,54 @@ jobs:
           name: windows-desktop
           path: pkg-win/*.zip
 
+  tui:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x86_64
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+          - os: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tui -> target
+      - name: Build and test terminal client
+        working-directory: tui
+        run: |
+          cargo build --release --locked
+          cargo test --release --locked -p client-common -p one-to-one-tui
+      - name: Package terminal client
+        shell: bash
+        working-directory: tui
+        run: |
+          set -euo pipefail
+          name="one-to-one-tui-${{ matrix.platform }}-${GITHUB_REF_NAME#v}"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp target/release/one-to-one-tui.exe .
+            7z a "$name.zip" one-to-one-tui.exe README.md
+          else
+            cp target/release/one-to-one-tui .
+            tar -czf "$name.tar.gz" one-to-one-tui README.md
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tui-${{ matrix.platform }}
+          path: |
+            tui/one-to-one-tui-*.zip
+            tui/one-to-one-tui-*.tar.gz
+
   release:
     # 只在推 v* 标签时把全部产物汇总发到一个 Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [android, web, server-distro, server-musl, server-windows, windows-desktop]
+    needs: [android, web, server-distro, server-musl, server-windows, windows-desktop, tui]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

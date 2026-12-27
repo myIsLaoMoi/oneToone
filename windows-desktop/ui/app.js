@@ -275,11 +275,24 @@ async function begin(mode) {
   if(job||choosing) return;
   if(!prefs?.base) return editServer();
   const sending=mode==='send';
-  if(!sending && $('folder').value!==prefs.folder && !await selectFolder(false)) return;
+  if(!sending && $('folder').value!==prefs.folder) {
+    const requested=$('folder').value.trim().replace(/^"(.*)"$/,'$1');
+    if(!await selectFolder(false)) return;
+    if(requested!==prefs.folder) {
+      folderNote('已更换目录，请确认位置后再开始接收');
+      return;
+    }
+  }
   const request={paths:sending?[...selected.keys()]:[],code:sending?null:$('code').value,relay:sending && relay};
   job={mode, sending,folder:prefs.folder};
   $('change').disabled=true;
-  try {await invoke('start',request);}
+  try {
+    if(!await invoke('start',request)) {
+      job=null;
+      if(await selectFolder(true)) folderNote('已选择目录，请确认位置后再开始接收');
+      return;
+    }
+  }
   catch(e) {
     job=null;
     if (sending) throw e;

@@ -584,6 +584,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "client-common"
+version = "0.1.1"
+dependencies = [
+ "mime_guess",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "transfer-core",
+ "windows",
+]
+
+[[package]]
 name = "combine"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2733,16 +2746,13 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "one-to-one"
 version = "0.1.1"
 dependencies = [
- "mime_guess",
- "reqwest 0.12.28",
+ "client-common",
  "rfd",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tempfile",
- "transfer-core",
- "windows",
 ]
 
 [[package]]

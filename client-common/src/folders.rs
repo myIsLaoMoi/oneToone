@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 use windows::{
     Storage::{
-        AccessCache::StorageApplicationPermissions, CreationCollisionOption, FileAccessMode,
-        NameCollisionOption, Pickers::FolderPicker, StorageDeleteOption, StorageFile,
-        StorageFolder, Streams::DataWriter,
+        AccessCache::StorageApplicationPermissions,
+        CreationCollisionOption, FileAccessMode, NameCollisionOption,
+        Pickers::{FolderPicker, PickerLocationId},
+        StorageDeleteOption, StorageFile, StorageFolder,
+        Streams::DataWriter,
     },
     System::Launcher,
     Win32::{
@@ -24,12 +26,13 @@ use windows::{
 // A path alone does not convey this grant on restricted Windows profiles.
 pub type Grant = AgileReference<StorageFolder>;
 
-struct Apartment;
+// COM must stay initialized until the last picked folder is dropped.
+// The guard must be dropped on the same thread that created it.
+pub struct Apartment(std::marker::PhantomData<*mut ()>);
 impl Apartment {
-    fn init() -> Result<Self> {
-        // Called only on a blocking worker. Balance every successful initialization.
+    pub fn init() -> Result<Self> {
         unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-        Ok(Self)
+        Ok(Self(std::marker::PhantomData))
     }
 }
 impl Drop for Apartment {
@@ -57,12 +60,49 @@ fn resolve(path: &Path, grant: Option<&Grant>) -> Result<StorageFolder> {
     StorageFolder::GetFolderFromPathAsync(&HSTRING::from(path))?.join()
 }
 
+pub fn pick_console() -> std::result::Result<Option<(PathBuf, Grant)>, String> {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    // Windows Terminal uses a hidden pseudoconsole. Give the modal picker
+    // its own visible owner and pump that window's messages until it closes.
+    struct Owner(HWND);
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            unsafe { let _ = DestroyWindow(self.0); }
+        }
+    }
+    let owner = Owner(unsafe {
+        CreateWindowExW(
+            Default::default(), w!("STATIC"), w!("文件快传 · 选择接收目录"),
+            WS_CAPTION | WS_VISIBLE,
+            (GetSystemMetrics(SM_CXSCREEN) - 360) / 2,
+            (GetSystemMetrics(SM_CYSCREEN) - 80) / 2,
+            360, 80, None, None, None, None,
+        )
+    }.map_err(|e| format!("无法创建选择窗口（{e}），请按 D 输入可写目录"))?);
+    unsafe { let _ = SetForegroundWindow(owner.0); }
+    let handle = owner.0.0 as isize;
+    let worker = std::thread::spawn(move || pick(handle));
+    while !worker.is_finished() {
+        let mut msg = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+    worker.join().map_err(|_| "文件夹选择器意外退出")?
+        .map_err(|e| format!("无法打开 Windows 文件夹选择器（{e}），请按 D 输入可写目录"))
+}
+
 pub fn pick(hwnd: isize) -> Result<Option<(PathBuf, Grant)>> {
     let _apt = Apartment::init()?;
     let picker = FolderPicker::new()?;
     let owner: IInitializeWithWindow = picker.cast()?;
-    // The handle belongs to the invoking Tauri window and is only borrowed.
+    // The host window (Tauri or console) is only borrowed.
     unsafe { owner.Initialize(HWND(hwnd as *mut _))? };
+    let _ = picker.SetSuggestedStartLocation(PickerLocationId::Downloads);
     picker.FileTypeFilter()?.Append(&HSTRING::from("*"))?;
     picker.SetCommitButtonText(&HSTRING::from("选择此文件夹"))?;
     match picker.PickSingleFolderAsync()?.join() {
@@ -206,7 +246,7 @@ mod tests {
     #[test]
     #[ignore = "requires an OS-authorized Windows Storage folder in the test directory"]
     fn windows_storage_export() {
-        let dir = tempfile::tempdir_in(std::env::current_dir().unwrap().join("target")).unwrap();
+        let dir = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
         let target = dir.path().join("自选 文件夹");
         std::fs::create_dir(&target).unwrap();
         let file = dir.path().join("0.part");
